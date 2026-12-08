@@ -40,7 +40,18 @@ FORBIDDEN_FUNCTIONS = {"load_extension", "readfile", "writefile", "edit", "fts3_
 
 
 class UnsafeQueryError(ValueError):
-    """Raised when a query fails validation. The message says why."""
+    """Raised when a query fails validation. The message says why.
+
+    Raised directly for SECURITY violations (writes, forbidden functions).
+    These are never sent back to the model for "fixing".
+    """
+
+
+class InvalidQueryError(UnsafeQueryError):
+    """A query that is broken but harmless (syntax error, unknown table...).
+
+    Safe to send back to the model so it can correct its mistake.
+    """
 
 
 @dataclass
@@ -51,15 +62,21 @@ class ValidatedQuery:
 
 def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedQuery:
     if not sql or not sql.strip():
-        raise UnsafeQueryError("The query is empty.")
+        raise InvalidQueryError("The query is empty.")
 
     # Rule 1: parses, exactly one statement.
     try:
         statements = [s for s in sqlglot.parse(sql, read="sqlite") if s is not None]
     except ParseError as e:
-        raise UnsafeQueryError(f"The SQL could not be parsed: {e}") from e
+        raise InvalidQueryError(f"The SQL could not be parsed: {e}") from e
+    # Security-check every statement first, so "SELECT 1; DROP TABLE x" counts as
+    # an attack (never retried), not as a harmless "too many statements" mistake.
+    for statement in statements:
+        if isinstance(statement, FORBIDDEN_NODES):
+            kind = str(statement.this).upper() if isinstance(statement, exp.Command) else type(statement).__name__.upper()
+            raise UnsafeQueryError(f"Only SELECT queries are allowed (got {kind}).")
     if len(statements) != 1:
-        raise UnsafeQueryError(f"Expected exactly one SQL statement, found {len(statements)}.")
+        raise InvalidQueryError(f"Expected exactly one SQL statement, found {len(statements)}.")
     tree = statements[0]
 
     # Rule 2: allowlisted statement type.
@@ -69,7 +86,7 @@ def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedQuery:
         elif isinstance(tree, FORBIDDEN_NODES):
             kind = type(tree).__name__.upper()
         else:
-            raise UnsafeQueryError("The SQL could not be understood as a valid query.")
+            raise InvalidQueryError("The SQL could not be understood as a valid query.")
         raise UnsafeQueryError(f"Only SELECT queries are allowed (got {kind}).")
 
     # Rule 3: nothing that writes, anywhere in the tree.
@@ -91,7 +108,7 @@ def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedQuery:
         if name in cte_names:
             continue
         if name not in known:
-            raise UnsafeQueryError(f"Unknown table: {table.name}. Available tables: {', '.join(sorted(allowed_tables))}.")
+            raise InvalidQueryError(f"Unknown table: {table.name}. Available tables: {', '.join(sorted(allowed_tables))}.")
         if known[name] not in used:
             used.append(known[name])
 

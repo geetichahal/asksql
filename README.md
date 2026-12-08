@@ -10,7 +10,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 2. **Generate** – Gemini writes a SQLite query from the question + schema, or replies CANNOT_ANSWER when the data does not exist
 3. **Validate** – parse the SQL with `sqlglot`; allow only a single `SELECT` on known tables
 4. **Execute** – run on a read-only connection with a 5-second time limit and a 1,000-row cap
-5. **Self-correct** – if the query fails, send the error back to the LLM to fix it
+5. **Self-correct** – if a query fails with a fixable error (unknown column or table, syntax error, timeout), the failed SQL and the database's error message go back to the LLM, which corrects it (up to 2 retries). Security violations are never retried
 6. **UI** – Streamlit app showing the SQL, results and an automatic chart
 
 ## Safety: defence in depth
@@ -28,7 +28,7 @@ An allowlist (only permit known-safe statement types) is used instead of a block
 
 ### Tested attacks
 
-`tests/test_safety.py` has 36 tests: 20 attacks that must be rejected, 9 legitimate queries that must still work, and checks for the row cap and timeout. Attacks include:
+`tests/test_safety.py` covers 20 attacks that must be rejected, 9 legitimate queries that must still work, the row cap and the timeout. `tests/test_self_correction.py` tests the retry loop with fake models (no API calls). 65 tests in total. Attacks include:
 
 | Attack | Result |
 |---|---|
@@ -44,6 +44,19 @@ An allowlist (only permit known-safe statement types) is used instead of a block
 pip install -r requirements-dev.txt
 pytest -v
 ```
+
+
+## Self-correction
+
+| Broken query | Error sent back to the model | Corrected query |
+|---|---|---|
+| `... FROM Artists ...` | `Unknown table: Artists` | `... FROM Artist ...` |
+| `... GROUP BY Country` | `no such column: Country` | `... GROUP BY BillingCountry` |
+| `... WHERE Duration > 5` | `no such column: Duration` | `... WHERE Milliseconds > 300000` (also converted minutes to milliseconds) |
+
+Each corrected result was checked against a hand-written query.
+
+**Why security violations are not retried:** if a question tricks the model into writing `DELETE`, sending the rejection back and asking for a "fix" would let an attacker keep trying variations until one slips through. Errors are therefore split into two classes: `InvalidQueryError` (broken but harmless, safe to retry) and `UnsafeQueryError` (security violation, stop immediately). Tests check that every attack in the test suite is classed as a security violation.
 
 ## Sample database
 
@@ -68,10 +81,10 @@ Print the schema description the LLM will see:
 python -m src.database
 ```
 
-Generate and run SQL for questions (needs your API key in `.env`):
+Ask questions (needs your API key in `.env`):
 
 ```bash
-python -m src.sql_generator "Which 5 artists earned the most revenue?"
+python -m src.assistant "Which 5 artists earned the most revenue?"
 ```
 
 ### Example

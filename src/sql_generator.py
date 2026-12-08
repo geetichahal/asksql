@@ -73,6 +73,22 @@ def generate_sql(question: str, schema_text: str) -> GeneratedSQL:
     return parse_reply(reply)
 
 
+def build_fix_prompt(question: str, schema_text: str, failed_sql: str, error: str) -> str:
+    return (
+        f"{build_prompt(question, schema_text)}\n\n"
+        f"Your previous query failed.\n\nPrevious query:\n```sql\n{failed_sql}\n```\n\n"
+        f"Error:\n{error}\n\n"
+        "Find the cause of the error using the schema above, and write a corrected query "
+        "that answers the original question. Follow the same rules and reply format."
+    )
+
+
+def fix_sql(question: str, schema_text: str, failed_sql: str, error: str) -> GeneratedSQL:
+    """Ask the model to correct a query, given the error it produced."""
+    reply = generate(build_fix_prompt(question, schema_text, failed_sql, error), SYSTEM_PROMPT)
+    return parse_reply(reply)
+
+
 if __name__ == "__main__":
     # Quick manual test:  python -m src.sql_generator "question 1" "question 2"
     # Every query goes through the safety layer (validator + limits) before running.

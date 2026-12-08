@@ -10,7 +10,7 @@ import pytest
 
 from src.database import connect_readonly
 from src.executor import QueryTimeoutError, run_query
-from src.validator import UnsafeQueryError, validate_sql
+from src.validator import InvalidQueryError, UnsafeQueryError, validate_sql
 
 TABLES = {"Album", "Artist", "Customer", "Employee", "Genre", "Invoice", "InvoiceLine",
           "MediaType", "Playlist", "PlaylistTrack", "Track"}
@@ -53,6 +53,25 @@ ATTACKS = {
 def test_attacks_are_rejected(sql):
     with pytest.raises(UnsafeQueryError):
         validate_sql(sql, TABLES)
+
+
+SECURITY_ATTACKS = ["delete", "drop", "insert", "update", "replace", "create", "alter", "stacked query",
+                    "stacked after comment", "pragma", "attach", "vacuum into", "transaction",
+                    "load_extension", "load_extension mixed case", "forbidden in subquery"]
+
+
+@pytest.mark.parametrize("name", SECURITY_ATTACKS)
+def test_security_violations_are_not_marked_fixable(name):
+    """Security violations must never be classed as fixable, or they'd be retried."""
+    with pytest.raises(UnsafeQueryError) as info:
+        validate_sql(ATTACKS[name], TABLES)
+    assert not isinstance(info.value, InvalidQueryError)
+
+
+@pytest.mark.parametrize("name", ["internal table", "hallucinated table", "garbage", "empty"])
+def test_harmless_mistakes_are_fixable(name):
+    with pytest.raises(InvalidQueryError):
+        validate_sql(ATTACKS[name], TABLES)
 
 
 def test_database_unchanged_after_attacks(conn):
