@@ -4,7 +4,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 
 **Use your own data:** upload a SQLite database or one or more CSV files (e.g. exported from Excel or Google Sheets) and ask questions about them. A sample music-store database is included for trying it out.
 
-**🔗 Live demo:** _coming soon_
+**🔗 Live demo:** https://geetichahal-nl-to-sql-app-n5x9t3.streamlit.app
 
 ## How it works
 
