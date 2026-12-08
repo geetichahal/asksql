@@ -30,7 +30,7 @@ from src.validator import UnsafeQueryError
 st.set_page_config(page_title="AskSQL · Data workbench", page_icon="🗄️", layout="wide")
 
 MAX_QUESTIONS_PER_SESSION = 20  # questions use the shared free-tier API key; running edited SQL doesn't
-GITHUB_URL = "https://github.com/geetichahal/nl-to-sql"
+GITHUB_URL = "https://github.com/geetichahal/asksql"
 SAMPLE_LABEL = "chinook.sqlite"
 SAMPLE_EXAMPLES = ["Total sales by year", "Top 10 artists by revenue", "Tracks per genre",
                    "Top 5 customers by spending", "Average track length per genre in minutes",
