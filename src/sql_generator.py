@@ -75,12 +75,11 @@ def generate_sql(question: str, schema_text: str) -> GeneratedSQL:
 
 if __name__ == "__main__":
     # Quick manual test:  python -m src.sql_generator "question 1" "question 2"
-    # (Executes on the READ-ONLY connection. Validation is added in Step 3.)
+    # Every query goes through the safety layer (validator + limits) before running.
     import sys
 
-    import pandas as pd
-
     from src.database import connect_readonly, read_schema, schema_to_text
+    from src.executor import run_query
 
     conn = connect_readonly()
     schema = schema_to_text(read_schema(conn))
@@ -90,8 +89,10 @@ if __name__ == "__main__":
         if result.sql is None:
             print(f"   cannot answer: {result.explanation}\n")
             continue
-        print(f"SQL:\n{result.sql}\n→ {result.explanation}")
+        print(f"SQL:\n{result.sql}")
         try:
-            print(pd.read_sql_query(result.sql, conn).head(5).to_string(index=False), "\n")
+            out = run_query(conn, result.sql)
+            print(out.data.head(5).to_string(index=False))
+            print(f"   ({len(out.data)} rows{', truncated' if out.truncated else ''}, {out.seconds:.3f}s)\n")
         except Exception as e:
-            print(f"   query failed: {e}\n")
+            print(f"   BLOCKED/FAILED: {type(e).__name__}: {e}\n")
