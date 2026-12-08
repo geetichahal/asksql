@@ -89,6 +89,20 @@ def fix_sql(question: str, schema_text: str, failed_sql: str, error: str) -> Gen
     return parse_reply(reply)
 
 
+SUGGEST_PROMPT = """You help people explore a database they just uploaded.
+Based on the schema, write 4 short, interesting questions a business user might ask,
+in plain English, that can be answered with a single SQL query on this schema.
+Mix simple counts, top-N rankings, and a trend or comparison if there is a date column.
+Reply with exactly 4 lines, one question per line, no numbering or extra text."""
+
+
+def suggest_questions(schema_text: str) -> list[str]:
+    """Ask the model for example questions that fit an uploaded database."""
+    reply = generate(f"Database schema:\n\n{schema_text}", SUGGEST_PROMPT, temperature=0.4)
+    lines = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip() for line in reply.splitlines()]
+    return [line for line in lines if len(line) > 8][:4]
+
+
 if __name__ == "__main__":
     # Quick manual test:  python -m src.sql_generator "question 1" "question 2"
     # Every query goes through the safety layer (validator + limits) before running.

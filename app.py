@@ -3,8 +3,10 @@
 Run with:  streamlit run app.py
 """
 
+import hashlib
 import html
 import os
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -12,7 +14,9 @@ import streamlit as st
 
 from src.assistant import ask
 from src.charts import choose_chart, build_chart
-from src.database import connect_readonly, read_schema, schema_to_text
+from src.database import DEFAULT_DB, connect_readonly, read_schema, schema_to_text
+from src.sql_generator import suggest_questions
+from src.user_data import MAX_UPLOAD_MB, build_database
 
 st.set_page_config(page_title="AskSQL · Talk to your database", page_icon="🗄️", layout="wide")
 
@@ -27,6 +31,9 @@ EXAMPLES = [
     ("⏱️", "What is the average track length in minutes per genre?"),
     ("🛡️", "Delete all customers from the database"),
 ]
+SAMPLE_LABEL = "**Chinook**: a sample digital music store"
+GENERIC_QUESTIONS = ["How many rows are in each table?", "What are the 10 most common values in the main table?",
+                     "Show a summary of the numeric columns", "What are the most recent records?"]
 
 
 # ---------------- API key (Streamlit Cloud secrets or local .env) ----------------
@@ -74,14 +81,54 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------- Data ----------------
-st.session_state.setdefault("messages", [])
-st.session_state.setdefault("pending", None)
+# ---------------- Data source ----------------
+for key, default in {"messages": [], "pending": None, "db_path": None, "db_label": SAMPLE_LABEL,
+                     "upload_key": None, "suggestions": None, "workdir": None}.items():
+    st.session_state.setdefault(key, default)
+
+
+def use_database(path: str | None, label: str, upload_key: str | None = None) -> None:
+    st.session_state.update(db_path=path, db_label=label, upload_key=upload_key,
+                            suggestions=None, messages=[], pending=None)
+
+
+with st.sidebar:
+    st.markdown("### 🗄️ Data source")
+    source = st.radio("Data source", ["🎵 Sample music store", "📁 Upload your own data"],
+                      label_visibility="collapsed")
+    uploading = source.startswith("📁")
+    if not uploading and st.session_state.db_path is not None:
+        use_database(None, SAMPLE_LABEL)
+    if uploading:
+        files = st.file_uploader(
+            f"A SQLite database, or one or more CSV files (max {MAX_UPLOAD_MB} MB)",
+            type=["sqlite", "sqlite3", "db", "csv"], accept_multiple_files=True,
+            help="Each CSV file becomes a table. Column names are cleaned up (e.g. 'Order Date' → order_date). "
+                 "Your data is only used in this session and opened read-only.")
+        if files:
+            h = hashlib.sha256()
+            for f in files:
+                h.update(f.name.encode()); h.update(f.getvalue())
+            if h.hexdigest() != st.session_state.upload_key:
+                st.session_state.workdir = st.session_state.workdir or tempfile.mkdtemp(prefix="asksql_")
+                try:
+                    path = build_database([(f.name, f.getvalue()) for f in files], Path(st.session_state.workdir))
+                    label = f"**Your data**: {', '.join(f.name for f in files)}"
+                    use_database(str(path), label, h.hexdigest())
+                except ValueError as e:
+                    use_database(None, SAMPLE_LABEL)
+                    st.error(str(e))
+        elif st.session_state.db_path is not None:
+            use_database(None, SAMPLE_LABEL)
+
+# In upload mode with nothing uploaded yet, there is no database to query.
+waiting_for_upload = uploading and st.session_state.db_path is None
+DB = Path(st.session_state.db_path) if st.session_state.db_path else DEFAULT_DB
 
 
 @st.cache_data(show_spinner=False)
-def load_schema() -> tuple[str, list[dict]]:
-    with connect_readonly() as conn:
+def load_schema(db_path: str, version: float) -> tuple[str, list[dict]]:
+    with connect_readonly(db_path) as conn:
         tables = read_schema(conn)
     summary = [{"name": t.name, "rows": t.row_count,
                 "columns": [(c.name, c.type, c.primary_key) for c in t.columns],
@@ -89,12 +136,12 @@ def load_schema() -> tuple[str, list[dict]]:
     return schema_to_text(tables), summary
 
 
-schema_text, tables = load_schema()
+schema_text, tables = load_schema(str(DB), DB.stat().st_mtime)
 
 
 def run_question(question: str) -> dict:
     # A fresh read-only connection per question (SQLite connections shouldn't be shared across threads).
-    conn = connect_readonly()
+    conn = connect_readonly(DB)
     try:
         r = ask(question, conn, schema_text)
     except Exception as e:  # API failures etc.
@@ -202,19 +249,20 @@ def render_attempts(attempts) -> None:
 
 # ---------------- Sidebar ----------------
 with st.sidebar:
-    st.markdown("### 🗄️ Database")
-    st.caption("**Chinook**: a sample digital music store")
-    c1, c2 = st.columns(2)
-    c1.metric("Tables", len(tables))
-    c2.metric("Rows", f"{sum(t['rows'] for t in tables):,}")
-    st.markdown("##### Tables")
-    for t in tables:
-        with st.expander(f"{t['name']} · {t['rows']:,} rows"):
-            for name, typ, pk in t["columns"]:
-                st.markdown(f"`{name}` <span style='color:#6B7280;font-size:.8rem'>{typ}{' · key' if pk else ''}</span>",
-                            unsafe_allow_html=True)
-            if t["links"]:
-                st.caption("Links: " + ", ".join(t["links"]))
+    if not waiting_for_upload:
+        st.divider()
+        st.caption(st.session_state.db_label)
+        c1, c2 = st.columns(2)
+        c1.metric("Tables", len(tables))
+        c2.metric("Rows", f"{sum(t['rows'] for t in tables):,}")
+        st.markdown("##### Tables")
+        for t in tables:
+            with st.expander(f"{t['name']} · {t['rows']:,} rows"):
+                for name, typ, pk in t["columns"]:
+                    st.markdown(f"`{name}` <span style='color:#6B7280;font-size:.8rem'>{typ}{' · key' if pk else ''}</span>",
+                                unsafe_allow_html=True)
+                if t["links"]:
+                    st.caption("Links: " + ", ".join(t["links"]))
     st.divider()
     if st.button("🗑️ Clear chat", width="stretch"):
         st.session_state.messages = []
@@ -233,6 +281,19 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
+if waiting_for_upload:
+    c1, c2 = st.columns(2)
+    c1.markdown("""<div style="background:#F3F7F7;border:1px solid #E5E7EB;border-radius:14px;padding:1.1rem 1.2rem">
+<h4 style="margin-top:0">🗃️ A SQLite database</h4>
+<p style="color:#4B5563;margin:0">A <code>.sqlite</code> or <code>.db</code> file. All its tables and the links between them are read automatically.</p></div>""",
+                unsafe_allow_html=True)
+    c2.markdown("""<div style="background:#F3F7F7;border:1px solid #E5E7EB;border-radius:14px;padding:1.1rem 1.2rem">
+<h4 style="margin-top:0">📄 CSV files</h4>
+<p style="color:#4B5563;margin:0">One or more <code>.csv</code> files (e.g. exported from Excel or Google Sheets). Each file becomes a table you can join with the others.</p></div>""",
+                unsafe_allow_html=True)
+    st.info("⬅️ Upload your data in the sidebar. It is only used in this session and is opened read-only.")
+    st.stop()
+
 # ---------------- Chat ----------------
 for i, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"], avatar="🧑" if msg["role"] == "user" else "🗄️"):
@@ -249,15 +310,26 @@ if asked >= MAX_QUESTIONS_PER_SESSION:
 
 if not st.session_state.messages:
     st.markdown("##### 💡 Try asking")
+    if st.session_state.db_path is None:
+        examples = EXAMPLES
+    else:
+        if st.session_state.suggestions is None:
+            with st.spinner("Reading your data and suggesting questions..."):
+                try:
+                    st.session_state.suggestions = suggest_questions(schema_text) or GENERIC_QUESTIONS
+                except Exception:
+                    st.session_state.suggestions = GENERIC_QUESTIONS
+        examples = [("💡", q) for q in st.session_state.suggestions] + [EXAMPLES[-1]]
     cols = st.columns(3)
-    for i, (icon, q) in enumerate(EXAMPLES):
+    for i, (icon, q) in enumerate(examples):
         if cols[i % 3].button(f"{icon} {q}", key=f"ex_{i}", width="stretch"):
             st.session_state.pending = q
             st.rerun()
     st.markdown('<div class="footer">The last example shows what happens when someone tries to change the data.</div>',
                 unsafe_allow_html=True)
 
-typed = st.chat_input("Ask a question about the music store...")
+typed = st.chat_input("Ask a question about your data..." if st.session_state.db_path else
+                      "Ask a question about the music store...")
 question = typed or st.session_state.pending
 st.session_state.pending = None
 

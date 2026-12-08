@@ -22,7 +22,11 @@ def connect_readonly(db_path: str | Path = DEFAULT_DB) -> sqlite3.Connection:
     db_path = Path(db_path)
     if not db_path.exists():
         raise FileNotFoundError(f"Database not found: {db_path}")
-    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    # Uploaded databases come from strangers: don't let views/triggers inside the
+    # file call functions with side effects.
+    conn.execute("PRAGMA trusted_schema = OFF")
+    return conn
 
 
 @dataclass

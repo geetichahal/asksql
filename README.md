@@ -2,6 +2,8 @@
 
 Ask questions about a database in plain English ("Which 5 artists earned the most revenue?") and get back the SQL query, the results table, and a chart. Generated queries are validated so that only safe, read-only queries are ever executed.
 
+**Use your own data:** upload a SQLite database or one or more CSV files (e.g. exported from Excel or Google Sheets) and ask questions about them. A sample music-store database is included for trying it out.
+
 > 🚧 Work in progress — being built step by step.
 
 ## How it works
@@ -72,6 +74,18 @@ Each corrected result was checked against a hand-written query.
 | Anything else | Table only |
 
 Only one numeric column is plotted per chart (never two y-axes); the table shows every column. Four-digit numbers like revenue are not mistaken for years: numeric columns only count as time when their name says so.
+
+
+## Your own data
+
+`src/user_data.py` turns uploads into a SQLite database. The rest of the pipeline (schema reader, validator, self-correction) works on any database, because it reads the structure of whatever it is given.
+
+- **SQLite file:** checked to be a real SQLite database (file header + `PRAGMA quick_check`), then opened read-only.
+- **CSV files:** each file becomes a table. Separators (`,` or `;`) and text encodings are detected; table and column names are cleaned up (`Order Date (UTC)` becomes `order_date_utc`) so the generated SQL needs no quoting.
+- **Suggested questions:** Gemini reads the uploaded schema and proposes 4 example questions.
+- **Safety for untrusted files:** read-only connection, `PRAGMA trusted_schema = OFF` (so functions hidden in a file's views or triggers can't run), 20 MB and 30-table limits.
+
+CSV files have no declared links between tables, but the model infers joins from matching column names. With a `sales.csv` and a `products.csv`, *"Which product category earned the most revenue?"* produced `JOIN products p ON s.product_id = p.product_id` on the first try, and the result matched a pandas calculation.
 
 ## Sample database
 
