@@ -6,10 +6,10 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 
 ## How it works
 
-1. **Schema** – read tables, columns, foreign keys and sample rows into a compact description for the LLM ✅
-2. **Generate** – Gemini writes a SQLite query from the question + schema, or replies CANNOT_ANSWER when the data does not exist ✅
+1. **Schema** – read tables, columns, foreign keys and sample rows into a compact description for the LLM
+2. **Generate** – Gemini writes a SQLite query from the question + schema, or replies CANNOT_ANSWER when the data does not exist
 3. **Validate** – parse the SQL with `sqlglot`; allow only a single `SELECT`, enforce a row limit
-4. **Execute** – run on a read-only database connection ✅ (connection is read-only)
+4. **Execute** – run on a read-only database connection (connection is read-only)
 5. **Self-correct** – if the query fails, send the error back to the LLM to fix it
 6. **UI** – Streamlit app showing the SQL, results and an automatic chart
 
@@ -17,7 +17,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 
 | Layer | Blocks |
 |---|---|
-| Read-only connection (`mode=ro`) | Any write (`DELETE`, `DROP`, `INSERT`...) at the database level ✅ |
+| Read-only connection (`mode=ro`) | Any write (`DELETE`, `DROP`, `INSERT`...) at the database level |
 | SQL parser validation | Non-`SELECT` statements and multiple statements, before execution |
 | Row limit | Huge result sets |
 
