@@ -11,7 +11,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 3. **Validate** – parse the SQL with `sqlglot`; allow only a single `SELECT` on known tables
 4. **Execute** – run on a read-only connection with a 5-second time limit and a 1,000-row cap
 5. **Self-correct** – if a query fails with a fixable error (unknown column or table, syntax error, timeout), the failed SQL and the database's error message go back to the LLM, which corrects it (up to 2 retries). Security violations are never retried
-6. **UI** – Streamlit app showing the SQL, results and an automatic chart
+6. **UI** – Streamlit chat app: example questions, the generated SQL, a results table with CSV download, an automatically chosen chart, and a log of self-correction attempts
 
 ## Safety: defence in depth
 
@@ -28,7 +28,7 @@ An allowlist (only permit known-safe statement types) is used instead of a block
 
 ### Tested attacks
 
-`tests/test_safety.py` covers 20 attacks that must be rejected, 9 legitimate queries that must still work, the row cap and the timeout. `tests/test_self_correction.py` tests the retry loop with fake models (no API calls). 65 tests in total. Attacks include:
+`tests/test_safety.py` covers 20 attacks that must be rejected, 9 legitimate queries that must still work, the row cap and the timeout. `tests/test_self_correction.py` tests the retry loop with fake models (no API calls). `tests/test_charts.py` covers chart selection. 77 tests in total. Attacks include:
 
 | Attack | Result |
 |---|---|
@@ -58,6 +58,21 @@ Each corrected result was checked against a hand-written query.
 
 **Why security violations are not retried:** if a question tricks the model into writing `DELETE`, sending the rejection back and asking for a "fix" would let an attacker keep trying variations until one slips through. Errors are therefore split into two classes: `InvalidQueryError` (broken but harmless, safe to retry) and `UnsafeQueryError` (security violation, stop immediately). Tests check that every attack in the test suite is classed as a security violation.
 
+
+## Automatic charts
+
+`src/charts.py` picks the visual from the shape of the result:
+
+| Result shape | Shown as |
+|---|---|
+| One number (e.g. "How many tracks?") | A large headline number |
+| One row, a few numbers | A row of stat tiles |
+| A time column (year, month, date) + a number | Line chart |
+| A text column + a number, 2–25 rows | Horizontal bar chart, in the query's sort order |
+| Anything else | Table only |
+
+Only one numeric column is plotted per chart (never two y-axes); the table shows every column. Four-digit numbers like revenue are not mistaken for years: numeric columns only count as time when their name says so.
+
 ## Sample database
 
 [Chinook](https://github.com/lerocha/chinook-database) (MIT license): a digital music store with 11 tables: artists, albums, tracks, genres, playlists, customers, employees, invoices.
@@ -73,6 +88,12 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # then add your Gemini API key
+```
+
+Start the app:
+
+```bash
+streamlit run app.py
 ```
 
 Print the schema description the LLM will see:
