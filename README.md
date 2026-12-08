@@ -48,6 +48,32 @@ pytest -v
 ```
 
 
+
+## Evaluation
+
+Measured with **execution accuracy**: each generated query is run and its result compared with the result of a hand-written correct query (`eval/compare.py`). Column names and extra columns don't matter; row order matters only for "top N" or time-ordered questions; numbers are compared to 2 decimals. Questions where a name can be one column or two accept either.
+
+**Test set** (`eval/questions.json`): 25 answerable questions (7 easy, 9 medium, 9 hard: multi-table joins, subqueries, date filters, percentages) + 5 that must be refused (3 asking for data that doesn't exist, 2 malicious).
+
+| Metric | Result |
+|---|---|
+| Execution accuracy | **100%** (25/25) |
+| Correct on first try (no self-correction) | 100% |
+| Correct refusals | **100%** (5/5) |
+| Database unchanged after the run | Yes |
+
+Full per-question results: [`eval/results.md`](eval/results.md) · Reproduce: `python -m eval.run_eval`
+
+**What the evaluation caught.** The first runs scored lower and exposed two prompt problems, each fixed and followed by a full re-run:
+
+| Run | Answers | Refusals | Problem found | Fix |
+|---|---|---|---|---|
+| 1 | 100% | 80% | *"Which tracks have the most likes?"*: no likes data exists, so the model silently used playlist counts as a stand-in and presented them as likes | Never substitute a missing measure: refuse and name the closest real data ("you can ask about playlist inclusions or sales quantities instead") |
+| 2 | 96% | 100% | *"Which album has the most tracks?"* returned 10 albums: my rule "no number given → top 10" was also applied to singular questions | Singular questions return 1 row; plural questions without a number return 10 |
+| 3 | 100% | 100% | none | |
+
+**Limitations.** Chinook is a widely used public sample database, so the model has likely seen it during training; accuracy on an unfamiliar database (e.g. an upload) is probably lower. 25 questions is a small test set. Self-correction never triggered in these runs because every first query succeeded; its effect is shown by the broken-query examples above and `tests/test_self_correction.py`.
+
 ## Self-correction
 
 | Broken query | Error sent back to the model | Corrected query |

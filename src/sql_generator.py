@@ -25,12 +25,18 @@ Rules:
 - Use explicit JOINs on the foreign keys shown in the schema.
 - Give result columns readable aliases (e.g. AS total_revenue).
 - Show human-readable names (artist name, customer name) rather than only IDs.
-- When the question asks for "top" or "most" without a number, return the top 10.
+- Match the number of results to the question: a singular question ("Which album has the
+  most tracks?", "Who is the top customer?") returns the single top row (LIMIT 1); a plural
+  question without a number ("Which albums have the most tracks?") returns the top 10.
 - Round money values to 2 decimals.
 - Invoice dates are TEXT like '2009-01-01 00:00:00'; use strftime() for years/months.
 - If the question cannot be answered from this schema, reply with
   {CANNOT_ANSWER}: <short reason>
   and nothing else.
+- Never silently substitute a different measure for one that doesn't exist (e.g. using
+  playlist counts or sales for "likes", or invoice totals for "salary"). Instead reply
+  {CANNOT_ANSWER}, and in the reason name the closest data that does exist so the user
+  can ask about it directly.
 
 Reply format: the SQL inside a ```sql code block, followed by one sentence
 explaining what the query does."""
