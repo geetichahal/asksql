@@ -4,7 +4,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 
 **Use your own data:** upload a SQLite database or one or more CSV files (e.g. exported from Excel or Google Sheets) and ask questions about them. A sample music-store database is included for trying it out.
 
-> 🚧 Work in progress — being built step by step.
+**🔗 Live demo:** _coming soon_
 
 ## How it works
 
@@ -171,3 +171,16 @@ LIMIT 5
 Q: What is the average salary of employees?
    cannot answer: Salary information is not available in the employee table schema.
 ```
+
+## Deploy (Streamlit Community Cloud)
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub → **Create app** → **Deploy a public app from GitHub**
+2. Repository: this repo · Branch: `main` · Main file: `app.py`
+3. **Advanced settings** → Python 3.12 → Secrets:
+   ```toml
+   GEMINI_API_KEY = "your-key-here"
+   ```
+4. Deploy
+
+The public demo runs on a shared free-tier API key, so it allows 20 questions per session and uploads up to 20 MB. Uploaded data stays in the visitor's session and is opened read-only.
+
