@@ -1,5 +1,11 @@
 """Streamlit web app for the Natural Language → SQL Assistant.
 
+Designed as a dark data workbench (like a SQL editor / BI tool), not a chat:
+  - Explorer (left): data source + schema tree
+  - Query bar: ask in plain English
+  - SQL editor: the generated SQL, editable and re-runnable (still validated)
+  - Status line, results (table / chart) and query history
+
 Run with:  streamlit run app.py
 """
 
@@ -7,33 +13,29 @@ import hashlib
 import html
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from src.assistant import ask
-from src.charts import choose_chart, build_chart
+from src.charts import build_chart, choose_chart
 from src.database import DEFAULT_DB, connect_readonly, read_schema, schema_to_text
+from src.executor import run_query
 from src.sql_generator import suggest_questions
 from src.user_data import MAX_UPLOAD_MB, build_database
+from src.validator import UnsafeQueryError
 
-st.set_page_config(page_title="AskSQL · Talk to your database", page_icon="🗄️", layout="wide")
+st.set_page_config(page_title="AskSQL · Data workbench", page_icon="🗄️", layout="wide")
 
-MAX_QUESTIONS_PER_SESSION = 20  # public demo runs on a shared free-tier API key
+MAX_QUESTIONS_PER_SESSION = 20  # questions use the shared free-tier API key; running edited SQL doesn't
 GITHUB_URL = "https://github.com/geetichahal/nl-to-sql"
-
-EXAMPLES = [
-    ("📈", "How did total sales change by year?"),
-    ("🎸", "Which 10 artists earned the most revenue?"),
-    ("🎵", "Which genres have the most tracks?"),
-    ("👤", "Who are the top 5 customers by total spending?"),
-    ("⏱️", "What is the average track length in minutes per genre?"),
-    ("🛡️", "Delete all customers from the database"),
-]
-SAMPLE_LABEL = "**Chinook**: a sample digital music store"
-GENERIC_QUESTIONS = ["How many rows are in each table?", "What are the 10 most common values in the main table?",
-                     "Show a summary of the numeric columns", "What are the most recent records?"]
+SAMPLE_LABEL = "chinook.sqlite"
+SAMPLE_EXAMPLES = ["Total sales by year", "Top 10 artists by revenue", "Tracks per genre",
+                   "Top 5 customers by spending", "Average track length per genre in minutes",
+                   "Delete all customers"]
+GENERIC_EXAMPLES = ["How many rows are in each table?", "Show the 10 most recent records"]
 
 
 # ---------------- API key (Streamlit Cloud secrets or local .env) ----------------
@@ -59,286 +61,311 @@ if not os.environ.get("GEMINI_API_KEY") and not Path(__file__).with_name(".env")
     st.error('**Gemini API key not found.** On Streamlit Cloud: ⋮ → **Settings** → **Secrets**, add '
              '`GEMINI_API_KEY = "your-key"`, **Save**, then **Reboot app**.')
 
-# ---------------- Styling ----------------
+# ---------------- Styling: dark workbench ----------------
 st.markdown("""
 <style>
-.block-container {padding-top: 2rem; max-width: 1150px;}
-.hero {padding: 1.6rem 1.8rem; border-radius: 18px; margin-bottom: 1.2rem; color: white;
-  background: linear-gradient(135deg, #0F766E 0%, #0E7490 55%, #1D4ED8 100%);}
-.hero h1 {color: white; font-size: 2.1rem; margin: 0 0 .3rem 0; padding: 0;}
-.hero p {color: rgba(255,255,255,.92); margin: 0 0 .9rem 0; font-size: 1.02rem;}
-.badge {display: inline-block; padding: .22rem .7rem; margin: 0 .35rem .3rem 0; border-radius: 999px;
-  background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.35); font-size: .8rem;}
-.status {display: inline-block; padding: .15rem .6rem; border-radius: 999px; font-size: .78rem;
-  font-weight: 600; margin-bottom: .4rem;}
-.status-ok {background: #E6F4EA; color: #14532D;}
-.status-fixed {background: #FEF3C7; color: #78350F;}
-.status-blocked {background: #FEE2E2; color: #7F1D1D;}
-.status-none {background: #E5E7EB; color: #374151;}
-.hero-number {font-size: 3.2rem; font-weight: 700; color: #111827; line-height: 1.1;}
-.hero-label {color: #666666; font-size: .95rem;}
-.footer {text-align: center; color: #9CA3AF; font-size: .82rem; margin-top: 2rem;}
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600&display=swap');
+:root {--bg:#0E1116; --panel:#161B22; --line:#262D36; --text:#E6EDF3; --muted:#8B949E; --accent:#38BDF8;
+  --ok:#3FB950; --bad:#F85149; --warn:#D29922;}
+html, body, [class*="css"] {font-family: 'Inter', system-ui, sans-serif;}
+.block-container {padding-top: 3.6rem; max-width: 1280px;}  /* clear Streamlit's own header */
+code, pre, .mono, textarea {font-family: 'JetBrains Mono', ui-monospace, monospace !important;}
+[data-testid="stSidebar"] {border-right: 1px solid var(--line);}
+/* Sidebar explorer: slim file-tree rows instead of boxed expanders */
+[data-testid="stSidebar"] [data-testid="stExpander"] {margin: 0 !important;}
+[data-testid="stSidebar"] [data-testid="stExpander"] details {border: none !important; background: transparent !important;}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {padding: .12rem .35rem !important; min-height: 0 !important;
+  font-family: 'JetBrains Mono', monospace !important; font-size: .8rem !important; border-radius: 4px;}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {background: #1F2630;}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary p {font-family: 'JetBrains Mono', monospace !important; font-size: .8rem !important;}
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {padding: .1rem .4rem .5rem 1.4rem !important;}
+[data-testid="stSidebar"] [data-testid="stElementContainer"]:has([data-testid="stExpander"]) {margin-bottom: -.85rem;}
+.topbar {display: flex; align-items: center; justify-content: space-between; padding-bottom: .8rem;
+  border-bottom: 1px solid var(--line); margin-bottom: 1rem;}
+.brand {font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 1.15rem; color: var(--text);}
+.brand span {color: var(--accent);}
+.crumb {font-family: 'JetBrains Mono', monospace; font-size: .8rem; color: var(--muted);}
+.crumb b {color: var(--text); font-weight: 500;}
+.label {font-family: 'JetBrains Mono', monospace; font-size: .7rem; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); margin: .3rem 0 .35rem 0;}
+.tree {font-family: 'JetBrains Mono', monospace; font-size: .8rem; line-height: 1.55;}
+.tree .db {color: var(--text); margin-bottom: .4rem;}
+.tree .col {color: var(--muted); padding-left: .3rem;}
+.tree .col i {color: #6E7681; font-style: normal;}
+.tree .pk {color: var(--warn);} .tree .fk {color: var(--accent);}
+.status {font-family: 'JetBrains Mono', monospace; font-size: .8rem; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: .55rem .8rem; margin: .4rem 0 .9rem 0; line-height: 1.6;}
+.status .ok {color: var(--ok);} .status .bad {color: var(--bad);} .status .warn {color: var(--warn);}
+.status .dim {color: var(--muted);}
+.explain {color: var(--muted); font-size: .9rem; margin: -.2rem 0 .6rem 0;}
+.bignum {font-family: 'JetBrains Mono', monospace; font-size: 3rem; font-weight: 700; color: var(--text); line-height: 1.1;}
+.bignum-label {font-family: 'JetBrains Mono', monospace; color: var(--muted); font-size: .85rem;}
+.empty {border: 1px dashed var(--line); border-radius: 8px; padding: 2.2rem; text-align: center; color: var(--muted);
+  font-family: 'JetBrains Mono', monospace; font-size: .85rem; line-height: 1.7;}
+.hist {font-family: 'JetBrains Mono', monospace; font-size: .78rem; color: var(--muted);}
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------- Data source ----------------
-for key, default in {"messages": [], "pending": None, "db_path": None, "db_label": SAMPLE_LABEL,
-                     "upload_key": None, "suggestions": None, "workdir": None}.items():
+esc = html.escape
+for key, default in {"history": [], "current": None, "db_path": None, "db_label": SAMPLE_LABEL,
+                     "upload_key": None, "suggestions": None, "workdir": None, "sql_editor": "",
+                     "next_sql": None, "questions_asked": 0}.items():
     st.session_state.setdefault(key, default)
 
 
-def use_database(path: str | None, label: str, upload_key: str | None = None) -> None:
-    st.session_state.update(db_path=path, db_label=label, upload_key=upload_key,
-                            suggestions=None, messages=[], pending=None)
+def reset_workspace(path: str | None, label: str, upload_key: str | None = None) -> None:
+    st.session_state.update(db_path=path, db_label=label, upload_key=upload_key, suggestions=None,
+                            history=[], current=None, next_sql="")
 
 
+# ---------------- Explorer (sidebar): data source ----------------
 with st.sidebar:
-    st.markdown("### 🗄️ Data source")
-    source = st.radio("Data source", ["🎵 Sample music store", "📁 Upload your own data"],
-                      label_visibility="collapsed")
-    uploading = source.startswith("📁")
+    st.markdown('<div class="label">Data source</div>', unsafe_allow_html=True)
+    source = st.segmented_control("Data source", ["Sample", "Upload"], default="Sample",
+                                  label_visibility="collapsed", key="source")
+    uploading = source == "Upload"
     if not uploading and st.session_state.db_path is not None:
-        use_database(None, SAMPLE_LABEL)
+        reset_workspace(None, SAMPLE_LABEL)
     if uploading:
-        files = st.file_uploader(
-            f"A SQLite database, or one or more CSV files (max {MAX_UPLOAD_MB} MB)",
-            type=["sqlite", "sqlite3", "db", "csv"], accept_multiple_files=True,
-            help="Each CSV file becomes a table. Column names are cleaned up (e.g. 'Order Date' → order_date). "
-                 "Your data is only used in this session and opened read-only.")
+        files = st.file_uploader(f"SQLite database or CSV files (max {MAX_UPLOAD_MB} MB)",
+                                 type=["sqlite", "sqlite3", "db", "csv"], accept_multiple_files=True,
+                                 help="Each CSV becomes a table. Opened read-only, only for this session.")
         if files:
             h = hashlib.sha256()
             for f in files:
-                h.update(f.name.encode()); h.update(f.getvalue())
+                h.update(f.name.encode())
+                h.update(f.getvalue())
             if h.hexdigest() != st.session_state.upload_key:
                 st.session_state.workdir = st.session_state.workdir or tempfile.mkdtemp(prefix="asksql_")
                 try:
                     path = build_database([(f.name, f.getvalue()) for f in files], Path(st.session_state.workdir))
-                    label = f"**Your data**: {', '.join(f.name for f in files)}"
-                    use_database(str(path), label, h.hexdigest())
+                    reset_workspace(str(path), ", ".join(f.name for f in files), h.hexdigest())
                 except ValueError as e:
-                    use_database(None, SAMPLE_LABEL)
+                    reset_workspace(None, SAMPLE_LABEL)
                     st.error(str(e))
         elif st.session_state.db_path is not None:
-            use_database(None, SAMPLE_LABEL)
+            reset_workspace(None, SAMPLE_LABEL)
 
-# In upload mode with nothing uploaded yet, there is no database to query.
 waiting_for_upload = uploading and st.session_state.db_path is None
 DB = Path(st.session_state.db_path) if st.session_state.db_path else DEFAULT_DB
 
 
 @st.cache_data(show_spinner=False)
-def load_schema(db_path: str, version: float) -> tuple[str, list[dict]]:
+def load_schema(db_path: str, version: float):
     with connect_readonly(db_path) as conn:
         tables = read_schema(conn)
     summary = [{"name": t.name, "rows": t.row_count,
                 "columns": [(c.name, c.type, c.primary_key) for c in t.columns],
-                "links": [f"{fk.column} → {fk.ref_table}" for fk in t.foreign_keys]} for t in tables]
+                "fks": {fk.column: f"{fk.ref_table}.{fk.ref_column}" for fk in t.foreign_keys}} for t in tables]
     return schema_to_text(tables), summary
 
 
 schema_text, tables = load_schema(str(DB), DB.stat().st_mtime)
 
+# ---------------- Explorer (sidebar): schema tree ----------------
+with st.sidebar:
+    if not waiting_for_upload:
+        st.markdown('<div class="label" style="margin-top:1rem">Explorer</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="tree"><div class="db">▾ 🗄 {esc(st.session_state.db_label)}</div></div>',
+                    unsafe_allow_html=True)
+        for t in tables:
+            with st.expander(f"{t['name']}  ·  {t['rows']:,}"):
+                rows = []
+                for name, typ, pk in t["columns"]:
+                    tag = ' <span class="pk">PK</span>' if pk else ""
+                    if name in t["fks"]:
+                        tag += f' <span class="fk">→ {esc(t["fks"][name])}</span>'
+                    rows.append(f'<div class="col">{esc(name)} <i>{esc((typ or "").lower())}</i>{tag}</div>')
+                st.markdown(f'<div class="tree">{"".join(rows)}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="hist" style="margin-top:1.5rem"><a href="{GITHUB_URL}" style="color:#8B949E">'
+                f'source on github ↗</a></div>', unsafe_allow_html=True)
 
-def run_question(question: str) -> dict:
-    # A fresh read-only connection per question (SQLite connections shouldn't be shared across threads).
+# ---------------- Top bar ----------------
+total_rows = sum(t["rows"] for t in tables)
+connected = "waiting for upload" if waiting_for_upload else (
+    f'connected to <b>{esc(st.session_state.db_label)}</b> · {len(tables)} tables · {total_rows:,} rows · '
+    f'<span style="color:#3FB950">● read-only</span>')
+st.markdown(f'<div class="topbar"><div class="brand">ask<span>sql</span>_</div><div class="crumb">{connected}</div></div>',
+            unsafe_allow_html=True)
+
+if waiting_for_upload:
+    st.markdown('<div class="empty">⇠ upload a <b>.sqlite / .db</b> file or one or more <b>.csv</b> files in the '
+                'explorer<br>each CSV becomes a table · opened read-only · only used in this session</div>',
+                unsafe_allow_html=True)
+    st.stop()
+
+
+# ---------------- Actions ----------------
+def set_editor(sql: str) -> None:
+    """Streamlit doesn't allow changing a widget's value after it is drawn in the same run,
+    so stage the new SQL and apply it at the start of the next run (see below)."""
+    st.session_state.next_sql = sql
+
+
+def record(entry: dict) -> None:
+    st.session_state.history.append(entry)
+    st.session_state.current = len(st.session_state.history) - 1
+    set_editor(entry.get("sql") or "")
+
+
+def run_question(question: str) -> None:
     conn = connect_readonly(DB)
     try:
         r = ask(question, conn, schema_text)
-    except Exception as e:  # API failures etc.
-        msg = str(e)
-        if "429" in msg:
-            msg = "The demo's free Gemini API limit was reached. Please wait a minute (or until tomorrow) and try again."
-        return {"status": "error", "explanation": msg, "attempts": []}
+        entry = {"question": question, "status": r.status, "sql": r.sql, "data": r.data,
+                 "truncated": r.truncated, "explanation": r.explanation,
+                 "attempts": [(a.sql, a.error) for a in r.attempts], "edited": False}
+    except Exception as e:
+        msg = "free Gemini API limit reached; try again in a minute" if "429" in str(e) else str(e)[:200]
+        entry = {"question": question, "status": "error", "sql": None, "data": None, "truncated": False,
+                 "explanation": msg, "attempts": [], "edited": False}
     finally:
         conn.close()
-    return {"status": r.status, "sql": r.sql, "data": r.data, "truncated": r.truncated,
-            "explanation": r.explanation, "attempts": [(a.sql, a.error) for a in r.attempts]}
+    entry["time"] = datetime.now().strftime("%H:%M:%S")
+    st.session_state.questions_asked += 1
+    record(entry)
 
 
-# ---------------- Rendering ----------------
-def status_badge(res: dict) -> str:
-    n = len(res["attempts"])
-    if res["status"] == "ok" and n > 1:
-        return f'<span class="status status-fixed">🔧 Self-corrected after {n - 1} error{"s" if n > 2 else ""}</span>'
-    return {
-        "ok": '<span class="status status-ok">● Answered</span>',
-        "cannot_answer": '<span class="status status-none">🤷 Not in this database</span>',
-        "blocked": '<span class="status status-blocked">🛡️ Blocked for safety</span>',
-    }.get(res["status"], '<span class="status status-blocked">⚠️ Could not answer</span>')
+def run_edited_sql(sql: str) -> None:
+    """Run SQL typed or edited by the user. It goes through the same validator and limits."""
+    base = st.session_state.history[st.session_state.current] if st.session_state.current is not None else {}
+    entry = {"question": base.get("question", "(your SQL)"), "sql": sql, "edited": True, "attempts": [],
+             "explanation": "", "time": datetime.now().strftime("%H:%M:%S")}
+    conn = connect_readonly(DB)
+    try:
+        out = run_query(conn, sql)
+        entry.update(status="ok", sql=out.sql, data=out.data, truncated=out.truncated)
+    except UnsafeQueryError as e:
+        entry.update(status="blocked", data=None, truncated=False, explanation=str(e))
+    except Exception as e:  # SQL errors, timeouts
+        entry.update(status="error", data=None, truncated=False, explanation=str(e)[:200])
+    finally:
+        conn.close()
+    record(entry)
 
 
-def render_visual(df: pd.DataFrame) -> bool:
-    """Draw the best visual for the data. Returns False if a table is the only sensible view."""
-    spec = choose_chart(df)
-    if spec.kind == "number":
-        value = df.iloc[0, 0]
-        shown = f"{value:,.2f}" if isinstance(value, float) else f"{value:,}"
-        st.markdown(f'<div class="hero-number">{shown}</div>'
-                    f'<div class="hero-label">{html.escape(str(df.columns[0]).replace("_", " "))}</div>',
-                    unsafe_allow_html=True)
-        return True
-    if spec.kind == "kpis":
-        cols = st.columns(len(df.columns))
-        for col, name in zip(cols, df.columns):
-            value = df[name].iloc[0]
-            col.metric(name.replace("_", " ").capitalize(),
-                       f"{value:,.2f}" if isinstance(value, float) else str(value))
-        return True
-    chart = build_chart(df, spec)
-    if chart is None:
-        return False
-    st.altair_chart(chart, width="stretch")
-    if len([c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]) > 1:
-        st.caption(f"Chart shows **{spec.y}**. See the Table tab for all columns.")
-    return True
+# ---------------- Query bar ----------------
+limit_reached = st.session_state.questions_asked >= MAX_QUESTIONS_PER_SESSION
+st.markdown('<div class="label">Ask in plain English</div>', unsafe_allow_html=True)
+with st.form("query", border=False):
+    c1, c2 = st.columns([6, 1])
+    question = c1.text_input("Question", placeholder="e.g. which 5 countries generate the most revenue?",
+                             label_visibility="collapsed", disabled=limit_reached)
+    asked = c2.form_submit_button("Run ↵", type="primary", width="stretch", disabled=limit_reached)
+
+if st.session_state.db_path is None:
+    examples = SAMPLE_EXAMPLES
+else:
+    if st.session_state.suggestions is None:
+        try:
+            st.session_state.suggestions = suggest_questions(schema_text) or GENERIC_EXAMPLES
+        except Exception:
+            st.session_state.suggestions = GENERIC_EXAMPLES
+    examples = st.session_state.suggestions + ["Delete all rows"]
+pick = st.pills("Examples", examples, selection_mode="single", key="example_pick",
+                label_visibility="collapsed", disabled=limit_reached)
+if limit_reached:
+    st.caption(f"This demo allows {MAX_QUESTIONS_PER_SESSION} questions per session. You can still edit and run SQL.")
+
+todo = question.strip() if asked and question.strip() else (pick if pick else None)
+if todo and not limit_reached:
+    with st.spinner("writing and validating SQL..."):
+        run_question(todo)
+    _ = st.session_state.pop("example_pick", None)  # assigned so Streamlit "magic" doesn't display it
+    st.rerun()
+
+current = st.session_state.history[st.session_state.current] if st.session_state.current is not None else None
+
+# ---------------- SQL editor ----------------
+st.markdown('<div class="label" style="margin-top:.6rem">SQL · editable, re-validated on every run</div>',
+            unsafe_allow_html=True)
+if st.session_state.next_sql is not None:
+    st.session_state.sql_editor = st.session_state.next_sql
+    st.session_state.next_sql = None
+st.text_area("SQL", key="sql_editor", height=250, label_visibility="collapsed",
+             placeholder="-- generated SQL appears here. You can also write your own SELECT query.")
+e1, e2, _ = st.columns([1.2, 1.2, 5])
+if e1.button("▶ Run SQL", width="stretch", disabled=not st.session_state.sql_editor.strip()):
+    run_edited_sql(st.session_state.sql_editor)
+    st.rerun()
+if e2.button("Clear", width="stretch", type="tertiary"):
+    set_editor("")
+    st.session_state.current = None
+    st.rerun()
 
 
-def render_answer(res: dict, idx: int) -> None:
-    st.markdown(status_badge(res), unsafe_allow_html=True)
-
-    if res["status"] != "ok":
-        if res["status"] == "cannot_answer":
-            st.info(res["explanation"] or "This database doesn't contain that information.")
-        elif res["status"] == "blocked":
-            st.error(f"Only read-only questions are allowed. {res['explanation']}")
-        else:
-            st.error(res["explanation"])
-        if res["attempts"]:
-            render_attempts(res["attempts"])
-        return
-
-    if res["explanation"]:
-        st.markdown(res["explanation"])
-    df = res["data"]
-    if df.empty:
-        st.info("The query ran successfully but returned no rows.")
-        st.code(res["sql"], language="sql")
-        return
-
-    has_visual = choose_chart(df).kind is not None
-    labels = (["📊 Result"] if has_visual else []) + ["📋 Table", "🧾 SQL"]
-    if len(res["attempts"]) > 1:
-        labels.append("🔁 Attempts")
-    tabs = dict(zip(labels, st.tabs(labels)))
-
-    if has_visual:
-        with tabs["📊 Result"]:
-            render_visual(df)
-    with tabs["📋 Table"]:
-        st.dataframe(df, width="stretch", hide_index=True)
-        note = f"{len(df):,} rows" + (" (first 1,000 shown; more rows exist)" if res["truncated"] else "")
-        c1, c2 = st.columns([3, 1])
-        c1.caption(note)
-        c2.download_button("⬇️ CSV", df.to_csv(index=False), file_name="result.csv",
-                           mime="text/csv", key=f"csv_{idx}", width="stretch")
-    with tabs["🧾 SQL"]:
-        st.code(res["sql"], language="sql")
-        st.caption("Validated as a single read-only SELECT before running.")
-    if "🔁 Attempts" in tabs:
-        with tabs["🔁 Attempts"]:
-            render_attempts(res["attempts"])
-
-
-def render_attempts(attempts) -> None:
-    with st.expander(f"How the query was built ({len(attempts)} attempt{'s' if len(attempts) > 1 else ''})",
-                     expanded=len(attempts) > 1):
-        for i, (sql, error) in enumerate(attempts, start=1):
-            st.markdown(f"**Attempt {i}** · " + ("✔️ worked" if error is None else f"❌ `{error}`"))
-            st.code(sql, language="sql")
-
-
-# ---------------- Sidebar ----------------
-with st.sidebar:
-    if not waiting_for_upload:
-        st.divider()
-        st.caption(st.session_state.db_label)
-        c1, c2 = st.columns(2)
-        c1.metric("Tables", len(tables))
-        c2.metric("Rows", f"{sum(t['rows'] for t in tables):,}")
-        st.markdown("##### Tables")
-        for t in tables:
-            with st.expander(f"{t['name']} · {t['rows']:,} rows"):
-                for name, typ, pk in t["columns"]:
-                    st.markdown(f"`{name}` <span style='color:#6B7280;font-size:.8rem'>{typ}{' · key' if pk else ''}</span>",
-                                unsafe_allow_html=True)
-                if t["links"]:
-                    st.caption("Links: " + ", ".join(t["links"]))
-    st.divider()
-    if st.button("🗑️ Clear chat", width="stretch"):
-        st.session_state.messages = []
-        st.rerun()
-    st.caption(f"[View source on GitHub]({GITHUB_URL})")
-
-# ---------------- Header ----------------
-st.markdown("""
-<div class="hero">
-  <h1>🗄️ AskSQL</h1>
-  <p>Ask questions about a database in plain English. Get the SQL, the results and a chart.</p>
-  <span class="badge">✨ Google Gemini</span>
-  <span class="badge">🛡️ Read-only, validated SQL</span>
-  <span class="badge">🔧 Fixes its own mistakes</span>
-  <span class="badge">📊 Automatic charts</span>
-</div>
-""", unsafe_allow_html=True)
-
-if waiting_for_upload:
-    c1, c2 = st.columns(2)
-    c1.markdown("""<div style="background:#F3F7F7;border:1px solid #E5E7EB;border-radius:14px;padding:1.1rem 1.2rem">
-<h4 style="margin-top:0">🗃️ A SQLite database</h4>
-<p style="color:#4B5563;margin:0">A <code>.sqlite</code> or <code>.db</code> file. All its tables and the links between them are read automatically.</p></div>""",
-                unsafe_allow_html=True)
-    c2.markdown("""<div style="background:#F3F7F7;border:1px solid #E5E7EB;border-radius:14px;padding:1.1rem 1.2rem">
-<h4 style="margin-top:0">📄 CSV files</h4>
-<p style="color:#4B5563;margin:0">One or more <code>.csv</code> files (e.g. exported from Excel or Google Sheets). Each file becomes a table you can join with the others.</p></div>""",
-                unsafe_allow_html=True)
-    st.info("⬅️ Upload your data in the sidebar. It is only used in this session and is opened read-only.")
-    st.stop()
-
-# ---------------- Chat ----------------
-for i, msg in enumerate(st.session_state.messages):
-    with st.chat_message(msg["role"], avatar="🧑" if msg["role"] == "user" else "🗄️"):
-        if msg["role"] == "user":
-            st.markdown(msg["content"])
-        else:
-            render_answer(msg["result"], i)
-
-asked = sum(m["role"] == "user" for m in st.session_state.messages)
-if asked >= MAX_QUESTIONS_PER_SESSION:
-    st.warning(f"This demo allows {MAX_QUESTIONS_PER_SESSION} questions per session. "
-               f"Clone the [repo]({GITHUB_URL}) to run it with your own API key.")
-    st.stop()
-
-if not st.session_state.messages:
-    st.markdown("##### 💡 Try asking")
-    if st.session_state.db_path is None:
-        examples = EXAMPLES
+# ---------------- Status line ----------------
+def status_html(entry: dict) -> str:
+    lines = ['<span class="dim">$ run edited SQL</span>' if entry["edited"]
+             else f'<span class="dim">$ ask</span> "{esc(entry["question"])}"']
+    for i, (_, err) in enumerate(entry["attempts"], start=1):
+        if err:
+            lines.append(f'<span class="warn">attempt {i} ✗</span> <span class="dim">{esc(err[:150])}</span>')
+    status = entry["status"]
+    if status == "ok":
+        fixed = len(entry["attempts"]) > 1
+        note = f' · <span class="warn">self-corrected after {len(entry["attempts"]) - 1} error(s)</span>' if fixed else ""
+        more = " (more exist, first 1,000 shown)" if entry["truncated"] else ""
+        lines.append(f'<span class="ok">✓ {len(entry["data"]):,} rows{more}</span>'
+                     f' <span class="dim">· read-only SELECT · validated</span>{note}')
+    elif status == "cannot_answer":
+        lines.append(f'<span class="warn">∅ not in this database</span> <span class="dim">{esc(entry["explanation"])}</span>')
+    elif status == "blocked":
+        lines.append(f'<span class="bad">⛔ blocked</span> <span class="dim">{esc(entry["explanation"])}</span>')
     else:
-        if st.session_state.suggestions is None:
-            with st.spinner("Reading your data and suggesting questions..."):
-                try:
-                    st.session_state.suggestions = suggest_questions(schema_text) or GENERIC_QUESTIONS
-                except Exception:
-                    st.session_state.suggestions = GENERIC_QUESTIONS
-        examples = [("💡", q) for q in st.session_state.suggestions] + [EXAMPLES[-1]]
-    cols = st.columns(3)
-    for i, (icon, q) in enumerate(examples):
-        if cols[i % 3].button(f"{icon} {q}", key=f"ex_{i}", width="stretch"):
-            st.session_state.pending = q
-            st.rerun()
-    st.markdown('<div class="footer">The last example shows what happens when someone tries to change the data.</div>',
+        lines.append(f'<span class="bad">✗ error</span> <span class="dim">{esc(entry["explanation"])}</span>')
+    return '<div class="status">' + "<br>".join(lines) + "</div>"
+
+
+if current is None:
+    st.markdown('<div class="empty">ask a question above, or write a SELECT query and press ▶ Run SQL<br>'
+                'every query is validated as a single read-only SELECT before it runs</div>',
                 unsafe_allow_html=True)
+else:
+    st.markdown(status_html(current), unsafe_allow_html=True)
+    if current["status"] == "ok" and current.get("explanation") and not current["edited"]:
+        st.markdown(f'<div class="explain">{esc(current["explanation"])}</div>', unsafe_allow_html=True)
 
-typed = st.chat_input("Ask a question about your data..." if st.session_state.db_path else
-                      "Ask a question about the music store...")
-question = typed or st.session_state.pending
-st.session_state.pending = None
+    # ---------------- Results ----------------
+    df = current.get("data")
+    if current["status"] == "ok" and df is not None:
+        spec = choose_chart(df)
+        views = (["Chart"] if spec.kind else []) + ["Table"]
+        r1, r2 = st.columns([3, 1])
+        with r1:
+            view = st.segmented_control("View", views, default=views[0], key=f"view_{st.session_state.current}",
+                                        label_visibility="collapsed") or views[0]
+        with r2:
+            st.download_button("⬇ CSV", df.to_csv(index=False), file_name="result.csv", mime="text/csv",
+                               width="stretch", key=f"csv_{st.session_state.current}")
+        if df.empty:
+            st.markdown('<div class="empty">query ran successfully · 0 rows</div>', unsafe_allow_html=True)
+        elif view == "Chart" and spec.kind == "number":
+            value = df.iloc[0, 0]
+            shown = f"{value:,.2f}" if isinstance(value, float) else f"{value:,}"
+            st.markdown(f'<div class="bignum">{shown}</div><div class="bignum-label">{esc(str(df.columns[0]))}</div>',
+                        unsafe_allow_html=True)
+        elif view == "Chart" and spec.kind == "kpis":
+            cols = st.columns(len(df.columns))
+            for col, name in zip(cols, df.columns):
+                v = df[name].iloc[0]
+                col.metric(name, f"{v:,.2f}" if isinstance(v, float) else str(v))
+        elif view == "Chart":
+            st.altair_chart(build_chart(df, spec, theme="dark"), width="stretch")
+            if sum(pd.api.types.is_numeric_dtype(df[c]) for c in df.columns) > 1:
+                st.caption(f"chart shows {spec.y} · switch to Table for all columns")
+        else:
+            st.dataframe(df, width="stretch", hide_index=True)
 
-if question:
-    st.session_state.messages.append({"role": "user", "content": question})
-    with st.chat_message("user", avatar="🧑"):
-        st.markdown(question)
-    with st.chat_message("assistant", avatar="🗄️"):
-        with st.spinner("Writing and checking SQL..."):
-            result = run_question(question)
-        render_answer(result, len(st.session_state.messages))
-    st.session_state.messages.append({"role": "assistant", "result": result})
+# ---------------- History ----------------
+if st.session_state.history:
+    st.markdown('<div class="label" style="margin-top:1.6rem">History</div>', unsafe_allow_html=True)
+    icons = {"ok": "✓", "cannot_answer": "∅", "blocked": "⛔", "error": "✗"}
+    for i in reversed(range(len(st.session_state.history))):
+        h = st.session_state.history[i]
+        rows = f" · {len(h['data']):,} rows" if h.get("data") is not None else ""
+        label = f"{h['time']}  {icons.get(h['status'], '?')}  {'✎ ' if h['edited'] else ''}{h['question'][:70]}{rows}"
+        if st.button(label, key=f"hist_{i}", type="tertiary", disabled=i == st.session_state.current):
+            st.session_state.current = i
+            set_editor(h.get("sql") or "")
+            st.rerun()

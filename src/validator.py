@@ -112,4 +112,5 @@ def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedQuery:
         if known[name] not in used:
             used.append(known[name])
 
-    return ValidatedQuery(sql=tree.sql(dialect="sqlite"), tables=used)
+    # pretty=True: one clause per line, so the SQL shown to users is easy to read and edit.
+    return ValidatedQuery(sql=tree.sql(dialect="sqlite", pretty=True), tables=used)

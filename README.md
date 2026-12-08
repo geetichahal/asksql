@@ -13,7 +13,7 @@ Ask questions about a database in plain English ("Which 5 artists earned the mos
 3. **Validate** – parse the SQL with `sqlglot`; allow only a single `SELECT` on known tables
 4. **Execute** – run on a read-only connection with a 5-second time limit and a 1,000-row cap
 5. **Self-correct** – if a query fails with a fixable error (unknown column or table, syntax error, timeout), the failed SQL and the database's error message go back to the LLM, which corrects it (up to 2 retries). Security violations are never retried
-6. **UI** – Streamlit chat app: example questions, the generated SQL, a results table with CSV download, an automatically chosen chart, and a log of self-correction attempts
+6. **UI** – a dark data workbench, not a chat: schema explorer, plain-English query bar, an **editable SQL editor** (your own edits go through the same validator, so a hand-typed `DELETE` is blocked too), a terminal-style status line showing validation and self-correction, Chart/Table results with CSV export, and a query history
 
 ## Safety: defence in depth
 

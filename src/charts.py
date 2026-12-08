@@ -16,9 +16,11 @@ from dataclasses import dataclass
 import altair as alt
 import pandas as pd
 
-SERIES_COLOR = "#257de0"   # validated categorical slot 1 (single series, so one hue)
-TEXT_SECONDARY = "#666666"
-GRID = "#E5E7EB"
+# Validated categorical slot 1 (single series, so one hue), with its dark-mode step.
+THEMES = {
+    "light": {"series": "#257de0", "text": "#666666", "grid": "#E5E7EB"},
+    "dark": {"series": "#338ced", "text": "#9c9c9c", "grid": "#2A313A"},
+}
 MAX_BARS = 25
 
 _TIME_NAME = re.compile(r"(year|month|date|day|quarter|week|period)", re.I)
@@ -79,10 +81,12 @@ def _label(col: str) -> str:
     return col.replace("_", " ").strip().capitalize()
 
 
-def build_chart(df: pd.DataFrame, spec: ChartSpec) -> alt.Chart | None:
+def build_chart(df: pd.DataFrame, spec: ChartSpec, theme: str = "light") -> alt.Chart | None:
     """Build an Altair chart for 'line' or 'bar' specs (numbers/KPIs are rendered as tiles)."""
     if spec.kind not in ("line", "bar"):
         return None
+    colors = THEMES[theme]
+    SERIES_COLOR, TEXT_SECONDARY, GRID = colors["series"], colors["text"], colors["grid"]
     tooltip = [alt.Tooltip(c, title=_label(c), format=",.2f" if pd.api.types.is_float_dtype(df[c]) else "")
                if pd.api.types.is_numeric_dtype(df[c]) else alt.Tooltip(c, title=_label(c))
                for c in df.columns[:6]]
@@ -104,4 +108,7 @@ def build_chart(df: pd.DataFrame, spec: ChartSpec) -> alt.Chart | None:
         )
         chart = (base.mark_line(color=SERIES_COLOR, strokeWidth=2)
                  + base.mark_point(color=SERIES_COLOR, filled=True, size=64)).properties(height=300)
-    return chart.configure_view(stroke=None)
+    chart = chart.configure_view(stroke=None)
+    if theme == "dark":
+        chart = chart.configure(background="transparent")
+    return chart
